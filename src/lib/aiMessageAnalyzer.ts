@@ -56,13 +56,14 @@ export async function analyzeMessage(content: string): Promise<AIAnalysis> {
     };
   }
 
-  // 1. Primary & Backup Attempt: Groq AI (Llama 3.3 70B)
+  // 1. Primary & Backup Attempt: Groq AI (GPT-OSS 120B)
   try {
     const response = await createGroqChatCompletion({
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-120b",
       messages: [{ role: "user", content: PROMPT_TEMPLATE(sanitized) }],
       temperature: 0.1,
-      max_tokens: 350,
+      reasoning_effort: "low",
+      max_completion_tokens: 800,
       response_format: { type: "json_object" },
     });
 

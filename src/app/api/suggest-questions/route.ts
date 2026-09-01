@@ -4,7 +4,7 @@ import { createGroqChatCompletion } from "@/lib/groqClient";
 export async function GET() {
   try {
     const response = await createGroqChatCompletion({
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-120b",
       messages: [
         {
           role: "user",
@@ -20,7 +20,8 @@ Rules:
         },
       ],
       temperature: 0.9,
-      max_tokens: 200,
+      reasoning_effort: "low",
+      max_completion_tokens: 600,
       response_format: { type: "json_object" },
     });
 

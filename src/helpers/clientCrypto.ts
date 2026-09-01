@@ -20,12 +20,15 @@ function base64ToBuffer(base64: string): ArrayBuffer {
 }
 
 // 1. PIN Key Derivation
-export async function derivePinKey(pin: string, username: string): Promise<CryptoKey> {
+// `saltSeed` must be STABLE for the lifetime of the account. Use the user id, not
+// the username: a username can change (Google setup, profile edit), and re-deriving
+// with a different seed makes the stored private key permanently undecryptable.
+export async function derivePinKey(pin: string, saltSeed: string): Promise<CryptoKey> {
   const encoder = new TextEncoder();
   const rawPin = encoder.encode(pin);
   
   // Use a user-specific salt to prevent rainbow table attacks
-  const salt = encoder.encode(username.toLowerCase() + "-veil-salt-v1");
+  const salt = encoder.encode(saltSeed.toLowerCase() + "-veil-salt-v1");
   
   const baseKey = await window.crypto.subtle.importKey(
     "raw",

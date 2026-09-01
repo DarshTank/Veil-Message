@@ -104,6 +104,28 @@ export function E2eeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [status, initE2ee]);
 
+  // Salt seeds used before the KDF salt was switched to the immutable user id.
+  // Keys created under those seeds are still decryptable, so we can migrate them
+  // instead of locking the account out of its history.
+  const buildLegacySaltSeeds = useCallback((): string[] => {
+    const seeds: string[] = [];
+    if (username) seeds.push(username);
+
+    // Google accounts were auto-named from the email local part, then renamed
+    // during setup-account — so the key was sealed under the pre-rename name.
+    const emailLocal = session?.user?.email
+      ?.split("@")[0]
+      ?.replace(/[^a-zA-Z0-9_]/g, "")
+      .slice(0, 20);
+    if (emailLocal) {
+      seeds.push(emailLocal);
+      // signIn() appended a numeric suffix when the base name was taken.
+      for (let i = 1; i <= 5; i++) seeds.push(`${emailLocal}${i}`);
+    }
+
+    return seeds.filter((seed, i) => seed && seeds.indexOf(seed) === i);
+  }, [username, session?.user?.email]);
+
   // Generate E2EE Keys & Encrypt private key with derived PIN key
   const setupE2ee = async (pin: string): Promise<boolean> => {
     if (!userId || !username) return false;
@@ -111,8 +133,8 @@ export function E2eeProvider({ children }: { children: React.ReactNode }) {
       // 1. Generate key pair
       const { publicKeyJwk, privateKey: privKey } = await generateRSAKeyPair();
       
-      // 2. Derive PIN key
-      const pinKey = await derivePinKey(pin, username);
+      // 2. Derive PIN key from the immutable user id (see derivePinKey)
+      const pinKey = await derivePinKey(pin, userId);
 
       // 3. Encrypt private key
       const { ciphertext, iv } = await encryptPrivateKey(privKey, pinKey);
@@ -164,11 +186,45 @@ export function E2eeProvider({ children }: { children: React.ReactNode }) {
 
       const { ciphertext, iv } = JSON.parse(res.data.encryptedPrivateKey);
 
-      // Derive key from PIN
-      const pinKey = await derivePinKey(pin, username);
+      // Current scheme: salt derived from the immutable user id.
+      let decryptedPrivKey: CryptoKey | null = null;
+      let migratedFromLegacySeed = false;
 
-      // Decrypt private key
-      const decryptedPrivKey = await decryptPrivateKey(ciphertext, iv, pinKey);
+      try {
+        decryptedPrivKey = await decryptPrivateKey(ciphertext, iv, await derivePinKey(pin, userId));
+      } catch {
+        // Legacy scheme: salt derived from a username that may since have changed.
+        for (const seed of buildLegacySaltSeeds()) {
+          try {
+            decryptedPrivKey = await decryptPrivateKey(ciphertext, iv, await derivePinKey(pin, seed));
+            migratedFromLegacySeed = true;
+            break;
+          } catch {
+            // Wrong seed — keep trying the remaining candidates.
+          }
+        }
+      }
+
+      if (!decryptedPrivKey) {
+        throw new Error("PIN did not match the stored key under any known salt.");
+      }
+
+      // Re-seal under the stable user-id salt so this fallback runs only once.
+      if (migratedFromLegacySeed) {
+        try {
+          const reEncrypted = await encryptPrivateKey(
+            decryptedPrivKey,
+            await derivePinKey(pin, userId)
+          );
+          await axios.post("/api/user/e2ee-key", {
+            publicKey: res.data.publicKey,
+            encryptedPrivateKey: JSON.stringify(reEncrypted),
+          });
+        } catch (migrationErr) {
+          // Unlock already succeeded; the next unlock will just retry the fallback.
+          console.warn("E2EE salt migration failed:", migrationErr);
+        }
+      }
 
       // Save to localStorage
       const privJwk = await window.crypto.subtle.exportKey("jwk", decryptedPrivKey);
